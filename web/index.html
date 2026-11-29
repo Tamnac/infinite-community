@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Infinite Studio Community — archive</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <a class="brand" href="#/">Infinite Studio Community</a>
+  <form id="search-form" role="search">
+    <select id="search-scope" aria-label="Search in"><option value="all">Titles + body</option><option value="title">Titles only</option></select>
+    <input id="search-input" type="search" placeholder="Search posts and replies" autocomplete="off" spellcheck="false">
+    <button type="submit">Search</button>
+  </form>
+  <span id="meta" class="meta"></span>
+</header>
+
+<main>
+  <aside id="sidebar"></aside>
+  <section id="pane"></section>
+</main>
+
+<script src="app.js"></script>
+</body>
+</html>

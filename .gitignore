@@ -1,0 +1,4 @@
+community.db*
+web/data/
+__pycache__/
+*.log

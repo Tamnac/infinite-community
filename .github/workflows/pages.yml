@@ -1,0 +1,63 @@
+name: Scrape and deploy
+
+on:
+  schedule:
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Restore database
+        uses: actions/cache/restore@v4
+        with:
+          path: community.db
+          key: community-db-${{ github.run_id }}
+          restore-keys: community-db-
+
+      - name: Scrape
+        run: python scrape.py --db community.db --workers 4 --delay 0.05 --no-index
+
+      - name: Save database
+        uses: actions/cache/save@v4
+        with:
+          path: community.db
+          key: community-db-${{ github.run_id }}
+
+      - name: Export static data
+        run: python export.py --db community.db --out web/data
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: web
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
