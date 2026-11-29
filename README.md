@@ -12,3 +12,10 @@ python -m http.server -d web 8765   # http://127.0.0.1:8765
 
 Search splits the query into terms that must all match (`import gif`), `"quotes"` match a
 phrase, and a trailing space makes the last word match whole (`gif ` skips "gift").
+
+## Disclaimer
+
+This is an unofficial fan archive, not affiliated with or endorsed by Infinite Studio.
+All content, names and trademarks, including Infinite Painter and Infinite Design, belong to
+Infinite Studio and the respective authors of the posts. Content is copied from the public
+forum for search and reference only. For takedown requests, open an issue.
