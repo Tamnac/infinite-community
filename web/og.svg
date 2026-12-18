@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1b1e24"/>
+      <stop offset="1" stop-color="#0f1115"/>
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="630" fill="url(#bg)"/>
+  <rect x="90" y="180" width="240" height="240" rx="56" fill="#22262e" stroke="#2e333c" stroke-width="3"/>
+  <g transform="translate(90 180) scale(10)" fill="#6aa9ff">
+    <g transform="translate(2.4 2.4) scale(.8)">
+      <g transform="rotate(45 12 12)">
+        <path d="M12 -1C13 -1 13.8 5 14.2 11H9.8C10.2 5 11 -1 12 -1Z"/>
+        <rect x="9.4" y="12.2" width="5.2" height="2.2" rx=".8"/>
+        <path d="M12 15.4C14.9 15.4 16 17.4 15.4 19.6C14.8 21.8 13.2 24 9.5 25C8.3 22.6 8 19.6 8.7 17.4C9.2 16 10.4 15.4 12 15.4Z"/>
+      </g>
+    </g>
+  </g>
+  <g font-family="'Segoe UI', Roboto, Helvetica, Arial, sans-serif" fill="#e6e8ec">
+    <text x="390" y="238" font-size="68" font-weight="700">Infinite Studio</text>
+    <text x="390" y="318" font-size="68" font-weight="700">Community archive</text>
+    <text x="392" y="378" font-size="30" fill="#98a0ac">Search the forum and browse shared brushes</text>
+    <text x="392" y="420" font-size="30" fill="#98a0ac">for Infinite Painter</text>
+    <text x="90" y="550" font-size="26" fill="#6aa9ff">Unofficial fan archive</text>
+  </g>
+</svg>

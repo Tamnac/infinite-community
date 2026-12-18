@@ -18,13 +18,22 @@ const state = {
 
 const el = {
   meta: document.getElementById("meta"),
-  sidebar: document.getElementById("sidebar"),
+  sidebar: document.getElementById("side-nav"),
   pane: document.getElementById("pane"),
   form: document.getElementById("search-form"),
   input: document.getElementById("search-input"),
   scope: document.getElementById("search-scope"),
   brushForm: document.getElementById("brush-form"),
   brushInput: document.getElementById("brush-input"),
+  navToggle: document.getElementById("nav-toggle"),
+  navBadge: document.getElementById("nav-badge"),
+  scrim: document.getElementById("scrim"),
+  themeToggle: document.getElementById("theme-toggle"),
+  featDialog: document.getElementById("feat-dialog"),
+  dlDialog: document.getElementById("dl-dialog"),
+  dlContinue: document.getElementById("dl-continue"),
+  dlCancel: document.getElementById("dl-cancel"),
+  dlSkip: document.getElementById("dl-skip"),
 };
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
@@ -155,12 +164,15 @@ function parseHash() {
   const params = new URLSearchParams(query || "");
   const parts = path.split("/").filter(Boolean);
   const num = (v) => (Number.isFinite(Number(v)) && v !== null && v !== "" ? Number(v) : null);
-  const base = { name: "browse", discussion: null, sort: "recent", q: "", scope: "all", offset: 0, id: null };
+  const page = Math.max(1, Math.floor(num(params.get("page")) || 1));
+  const base = { name: "browse", discussion: null, sort: "recent", q: "", scope: "all", page, id: null };
   if (parts[0] === "post" && num(parts[1]) !== null) return { ...base, name: "post", id: num(parts[1]) };
   if (parts[0] === "brushes") {
+    const date = (key) => (/^\d{4}-\d{2}-\d{2}$/.test(params.get(key)) ? params.get(key) : "");
+    const year = /^\d{4}$/.test(params.get("year")) ? params.get("year") : "";
     return { ...base, name: "brushes", q: params.get("q") || "", by: params.get("by") || "",
-             feat: params.get("feat") || "", year: params.get("year") || "",
-             sort: params.get("sort") || "newest" };
+             feat: params.get("feat") || "", from: date("from") || (year && `${year}-01-01`),
+             to: date("to") || (year && `${year}-12-31`), sort: params.get("sort") || "newest" };
   }
   if (parts[0] === "search") {
     return { ...base, name: "search", q: params.get("q") || "", discussion: num(params.get("d")),
@@ -178,6 +190,7 @@ function go(hash) {
 
 function render() {
   state.view = parseHash();
+  setNavOpen(false);
   const brushes = state.view.name === "brushes";
   document.body.classList.toggle("brushes", brushes);
   el.input.value = state.view.name === "search" ? state.view.q : "";
@@ -196,6 +209,10 @@ function render() {
 // ------------------------------------------------------------------ sidebar
 
 function renderSidebar() {
+  if (state.view.name === "brushes") {
+    el.sidebar.innerHTML = "";
+    return;
+  }
   const communities = new Map();
   for (const d of state.meta.discussions) {
     if (!communities.has(d.community)) communities.set(d.community, []);
@@ -203,10 +220,6 @@ function renderSidebar() {
   }
   let html = `<a class="nav-item${state.view.name === "browse" && !state.view.discussion ? " active" : ""}" href="#/">
       <span>All discussions</span><span class="count">${state.meta.posts.toLocaleString()}</span></a>`;
-  if (state.meta.brushes) {
-    html += `<a class="nav-item${state.view.name === "brushes" ? " active" : ""}" href="#/brushes">
-      <span>Community brushes</span><span class="count">${state.meta.brushes.toLocaleString()}</span></a>`;
-  }
   for (const [name, list] of communities) {
     html += `<h3>${esc(name)}</h3>`;
     for (const d of list) {
@@ -237,12 +250,41 @@ function postCard(p) {
   </div>`;
 }
 
-function renderList(append = false) {
+function listHash(view, patch) {
+  const merged = { discussion: view.discussion, sort: view.sort, page: 1, ...patch };
+  const params = new URLSearchParams();
+  if (merged.sort !== "recent") params.set("sort", merged.sort);
+  if (merged.page > 1) params.set("page", merged.page);
+  const query = params.toString();
+  return `#/${merged.discussion ? `d/${merged.discussion}` : ""}${query ? `?${query}` : ""}`;
+}
+
+function paginate(items, view) {
+  const pages = Math.max(1, Math.ceil(items.length / PAGE_SIZE));
+  const page = Math.min(view.page, pages);
+  const start = (page - 1) * PAGE_SIZE;
+  return { items: items.slice(start, start + PAGE_SIZE), page, pages, start };
+}
+
+function pager(page, pages, hashFor, position) {
+  if (pages <= 1) return "";
+  const step = (n, label) => n < 1 || n > pages
+    ? `<span class="btn disabled">${label}</span>`
+    : `<a class="btn" href="${hashFor(n)}">${label}</a>`;
+  return `<nav class="pager ${position}" aria-label="Pages">${step(page - 1, "← Prev")}
+    <span class="sub">Page ${page.toLocaleString()} of ${pages.toLocaleString()}</span>${step(page + 1, "Next →")}</nav>`;
+}
+
+function renderList() {
   const v = state.view;
-  if (!append) {
-    state.seq++;
-    const d = state.discussions.get(v.discussion);
-    el.pane.innerHTML = `<div class="pane-head">
+  state.seq++;
+  const d = state.discussions.get(v.discussion);
+  const matching = state.posts
+    .filter((p) => v.discussion === null || p.discussion_id === v.discussion)
+    .sort(SORTS[v.sort]);
+  const { items, page, pages, start } = paginate(matching, v);
+  const hashFor = (n) => listHash(v, { page: n });
+  el.pane.innerHTML = `<div class="pane-head">
       <h2>${d ? esc(`${d.community} / ${d.name}`) : "All discussions"}</h2>
       <span class="sub">${d ? esc(d.description || "") : "every public post in the archive"}</span>
     </div>
@@ -253,32 +295,17 @@ function renderList(append = false) {
             `<option value="${s}"${s === v.sort ? " selected" : ""}>${s}</option>`).join("")}
         </select>
       </label>
-      <span id="count" class="sub"></span>
+      <span class="sub">${rangeLabel(start, items.length, matching.length)}</span>
     </div>
-    <div id="list"></div>`;
-    document.getElementById("sort").onchange = (e) => {
-      const base = v.discussion ? `#/d/${v.discussion}` : "#/";
-      go(`${base}?sort=${e.target.value}`);
-    };
-  }
+    ${pager(page, pages, hashFor, "top")}
+    <div id="list">${items.map(postCard).join("")}</div>
+    ${pager(page, pages, hashFor, "bottom")}`;
+  document.getElementById("sort").onchange = (e) => go(listHash(v, { sort: e.target.value }));
+}
 
-  const matching = state.posts
-    .filter((p) => v.discussion === null || p.discussion_id === v.discussion)
-    .sort(SORTS[v.sort]);
-  const page = matching.slice(v.offset, v.offset + PAGE_SIZE);
-  const list = document.getElementById("list");
-  list.insertAdjacentHTML("beforeend", page.map(postCard).join(""));
-  v.offset += page.length;
-
-  document.getElementById("count").textContent =
-    `${v.offset.toLocaleString()} of ${matching.length.toLocaleString()}`;
-  if (v.offset < matching.length) {
-    list.insertAdjacentHTML("beforeend", '<button id="more">Load more</button>');
-    document.getElementById("more").onclick = (e) => {
-      e.target.remove();
-      renderList(true);
-    };
-  }
+function rangeLabel(start, count, total, noun = "") {
+  const range = count ? `${(start + 1).toLocaleString()}–${(start + count).toLocaleString()}` : "0";
+  return `${range} of ${total.toLocaleString()}${noun}`;
 }
 
 async function renderPost() {
@@ -434,51 +461,51 @@ const texLabel = (v) =>
 // Flags computed by export.py from each brush's own settings; these replace the
 // head and texture selects, which were 73% and 61% empty buckets.
 const FEATURES = [
-  ["scatter", "Scatter"],
-  ["color", "Color variation"],
-  ["speed", "Speed-sensitive"],
-  ["bleed", "Watercolor bleed"],
-  ["pixel", "Pixel grid"],
-  ["texture", "Texture image"],
+  ["scatter", "Scatter", "Strokes are scattered around the path (scatter jitter above 0.05)."],
+  ["color", "Color variation", "Hue, saturation or brightness vary along the stroke (jitter above 0.05)."],
+  ["speed", "Speed-sensitive", "A speed-based (velocity) effect is switched on, so the stroke changes with drawing speed."],
+  ["bleed", "Bleed", "Has bleed settings."],
+  ["pixel", "Pixel grid", "Has pixel-grid settings."],
+  ["texture", "Texture", "Uses a stroke texture, either a custom image or one of the built-in textures."],
 ];
 
 const featLabel = (v) => (FEATURES.find(([key]) => key === v) || [v, v])[1];
-
-const sizeLabel = (n) =>
-  !n ? "?" : n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1e3))} KB`;
+const featHint = (v) => (FEATURES.find(([key]) => key === v) || [])[2] || "";
 
 // .prbr downloads link to infinitestudio.art; previews are stored with the archive
 const brushFile = (b) => `${state.meta.site}/users/${b.loc}`;
 const brushPreview = (b) => `data/preview/${b.id}.avif`;
 
 function indexBrushes(list) {
-  const authors = new Map(), years = new Map(), feats = new Map();
+  const authors = new Map(), feats = new Map();
+  let first = "", last = "";
   const bump = (map, key) => map.set(key, (map.get(key) || 0) + 1);
   for (const b of list) {
     b._lower = b.name.toLowerCase();
     b._uid = b.loc.split("/")[7];
-    b._year = (b.at || "").slice(0, 4) || "undated";
     if (b.by) state.authorNames.set(b._uid, b.by);
     bump(authors, b._uid);
-    bump(years, b._year);
+    if (b.at && (!first || b.at < first)) first = b.at;
+    if (b.at > last) last = b.at;
     for (const f of b.feats || []) bump(feats, f);
   }
   const byCount = (map) => [...map].sort((a, b) => b[1] - a[1] || String(a[0]).localeCompare(String(b[0])));
   state.facets = {
     authors: byCount(authors),
-    years: [...years].sort((a, b) =>
-      (a[0] === "undated") - (b[0] === "undated") || String(a[0]).localeCompare(String(b[0]))),
+    first,
+    last,
     feats,
   };
   state.brushes = list;
 }
 
 function brushHash(view, patch) {
-  const merged = { q: view.q, by: view.by, feat: view.feat, year: view.year,
-                   sort: view.sort, ...patch };
+  const merged = { q: view.q, by: view.by, feat: view.feat, from: view.from, to: view.to,
+                   sort: view.sort, page: 1, ...patch };
   const params = new URLSearchParams();
-  for (const key of ["q", "by", "feat", "year"]) if (merged[key]) params.set(key, merged[key]);
+  for (const key of ["q", "by", "feat", "from", "to"]) if (merged[key]) params.set(key, merged[key]);
   if (merged.sort && merged.sort !== "newest") params.set("sort", merged.sort);
+  if (merged.page > 1) params.set("page", merged.page);
   const query = params.toString();
   return `#/brushes${query ? `?${query}` : ""}`;
 }
@@ -486,7 +513,7 @@ function brushHash(view, patch) {
 function matchesBrush(b, v, terms) {
   if (v.by && b._uid !== v.by) return false;
   if (v.feat && !(b.feats || []).includes(v.feat)) return false;
-  if (v.year && b._year !== v.year) return false;
+  if ((v.from || v.to) && (!b.at || b.at < v.from || (v.to && b.at > v.to))) return false;
   return !terms.length || !!matchTerms(b._lower, terms);
 }
 
@@ -496,6 +523,10 @@ function selectOptions(anyLabel, values, current, label) {
       esc(label(key))} (${count.toLocaleString()})</option>`).join("");
 }
 
+const DOWNLOAD_ICON = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" ' +
+  'stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<path d="M12 4v11M7 10.5l5 5 5-5M5 20h14"/></svg>';
+
 function brushCard(b, terms) {
   const name = terms.length ? highlight(b.name, terms) : esc(b.name);
   const pills = [];
@@ -503,78 +534,113 @@ function brushCard(b, terms) {
   if (b.texture && b.texture !== "none") pills.push(`<span class="pill">texture: ${esc(texLabel(b.texture))}</span>`);
   for (const f of b.feats || []) pills.push(`<span class="pill">${esc(featLabel(f).toLowerCase())}</span>`);
   const s = b.settings || {};
-  const numbers = [["spacing", s.spacing], ["paint", s.paint], ["max", s.size_max],
-                   ["flow", s.flow], ["smudge", s.smudge], ["strength", s.strength]]
+  const numbers = [["spacing", s.spacing], ["flow", s.flow], ["smudge", s.smudge], ["strength", s.strength]]
     .filter(([, value]) => typeof value === "number")
     .map(([label, value]) => `${label} ${value}`).join(" · ");
   return `<div class="brush">
     <div class="brush-thumb${b.pv ? "" : " noimg"}">${
       b.pv ? `<img loading="lazy" alt="" src="${brushPreview(b)}">` : ""}</div>
     <div class="brush-body">
-      <h4>${name}</h4>
-      <div class="byline">
-        <span>${esc(b.by || "unknown")}</span><span>·</span><span>${esc(b.at || "undated")}</span>
-        <span class="pill">${sizeLabel(b.bytes)}</span>
-        ${pills.join("")}
+      <div class="brush-head">
+        <h4>${name}</h4>
+        <div class="byline">
+          <span>${esc(b.by || "unknown")}</span><span>·</span><span>${esc(b.at || "undated")}</span>
+        </div>
       </div>
+      ${pills.length ? `<div class="tags">${pills.join("")}</div>` : ""}
       ${numbers ? `<div class="byline brush-num">${esc(numbers)}</div>` : ""}
     </div>
-    <a class="brush-dl" href="${esc(brushFile(b))}" title="Download from infinitestudio.art">
-      <span>Download</span><span class="dl-ext">.prbr</span></a>
+    <a class="brush-dl" href="${esc(brushFile(b))}" target="_blank" rel="noopener"
+       title="Download .prbr from infinitestudio.art">${DOWNLOAD_ICON}<span>Download</span></a>
   </div>`;
 }
 
-function drawBrushes(append = false) {
-  const v = state.view;
-  if (append) {
-    document.getElementById("more")?.remove();
-  } else {
-    state.seq++;
-    const featureOptions = FEATURES
-      .map(([key]) => [key, state.facets.feats.get(key) || 0])
-      .filter(([, count]) => count > 0);
-    el.pane.innerHTML = `<div class="pane-head">
-        <a class="back" href="#/">← Forum</a>
-        <h2>Community brushes</h2>
-        <span class="sub">uploaded by app users · previews are stored as AVIF, .prbr downloads come from infinitestudio.art</span>
-      </div>
-      <div class="controls brush-filters">
-        <select id="brush-by">${selectOptions("Any uploader", state.facets.authors, v.by, (k) => state.authorNames.get(k) || k)}</select>
-        <select id="brush-feat">${selectOptions("Any feature", featureOptions, v.feat, featLabel)}</select>
-        <select id="brush-year">${selectOptions("Any date", state.facets.years, v.year, (k) => k)}</select>
-        <select id="brush-sort">${Object.keys(BRUSH_SORTS).map((s) =>
-          `<option value="${s}"${s === v.sort ? " selected" : ""}>${s}</option>`).join("")}</select>
-        <span id="count" class="sub"></span>
-      </div>
-      <div id="list"></div>`;
-    for (const [id, key] of [["brush-by", "by"], ["brush-feat", "feat"], ["brush-year", "year"],
-                             ["brush-sort", "sort"]]) {
-      document.getElementById(id).addEventListener("change",
-        (e) => go(brushHash(v, { [key]: e.target.value })));
-    }
-    // previews for the oldest brushes do not exist; capture=true catches img errors on the list
-    document.getElementById("list").addEventListener("error", (e) => {
-      if (e.target.tagName === "IMG") e.target.parentElement.classList.add("noimg");
-    }, true);
-  }
+// each filter is [patch that removes it, label]
+function activeFilters(v) {
+  const range = [v.from && `from ${v.from}`, v.to && `to ${v.to}`].filter(Boolean).join(" ");
+  return [
+    v.by && [{ by: "" }, state.authorNames.get(v.by) || v.by],
+    v.feat && [{ feat: "" }, featLabel(v.feat)],
+    range && [{ from: "", to: "" }, range],
+  ].filter(Boolean);
+}
 
-  const list = document.getElementById("list");
+function renderBrushFilters(v) {
+  const featureOptions = FEATURES
+    .map(([key]) => [key, state.facets.feats.get(key) || 0])
+    .filter(([, count]) => count > 0);
+  const active = activeFilters(v);
+  const range = `min="${state.facets.first}" max="${state.facets.last}"`;
+  el.sidebar.innerHTML = `<h3>Filters</h3>
+    <div class="side-filters">
+      <div class="field">
+        <label for="brush-by">Uploader</label>
+        <select id="brush-by">${selectOptions("Any uploader", state.facets.authors, v.by, (k) => state.authorNames.get(k) || k)}</select>
+      </div>
+      <div class="field">
+        <div class="field-head">
+          <label for="brush-feat">Feature</label>
+          <button type="button" class="info" id="feat-info" aria-label="About brush features">i</button>
+        </div>
+        <select id="brush-feat">${selectOptions("Any feature", featureOptions, v.feat, featLabel)}</select>
+        ${v.feat ? `<p class="hint">${esc(featHint(v.feat))}</p>` : ""}
+      </div>
+      <div class="field">
+        <label for="brush-from">Uploaded</label>
+        <div class="date-range">
+          <input type="date" id="brush-from" aria-label="Uploaded from" ${range} value="${v.from}"${v.to ? ` max="${v.to}"` : ""}>
+          <input type="date" id="brush-to" aria-label="Uploaded to" ${range} value="${v.to}"${v.from ? ` min="${v.from}"` : ""}>
+        </div>
+      </div>
+      ${active.length ? `<a href="${brushHash(v, { by: "", feat: "", from: "", to: "" })}">Clear filters</a>` : ""}
+    </div>`;
+  for (const [id, key] of [["brush-by", "by"], ["brush-feat", "feat"],
+                           ["brush-from", "from"], ["brush-to", "to"]]) {
+    document.getElementById(id).addEventListener("change",
+      (e) => go(brushHash(v, { [key]: e.target.value })));
+  }
+  document.getElementById("feat-info").addEventListener("click", () => el.featDialog.showModal());
+  el.navBadge.textContent = active.length;
+  el.navBadge.hidden = !active.length;
+}
+
+function filterChips(v) {
+  const chips = activeFilters(v).map(([patch, label]) =>
+    `<a class="chip" href="${brushHash(v, patch)}" aria-label="Remove filter ${esc(label)}">${esc(label)} <span aria-hidden="true">×</span></a>`);
+  return chips.length ? `<div class="chips">${chips.join("")}</div>` : "";
+}
+
+function drawBrushes() {
+  const v = state.view;
+  state.seq++;
   const terms = parseTerms(v.q);
   const matching = state.brushes
     .filter((b) => matchesBrush(b, v, terms))
     .sort(BRUSH_SORTS[v.sort] || BRUSH_SORTS.newest);
-  const page = matching.slice(v.offset, v.offset + PAGE_SIZE);
-  list.insertAdjacentHTML("beforeend", page.map((b) => brushCard(b, terms)).join(""));
-  v.offset += page.length;
-
-  document.getElementById("count").textContent =
-    `${v.offset.toLocaleString()} of ${matching.length.toLocaleString()} brushes`;
-  if (!matching.length) {
-    list.insertAdjacentHTML("beforeend", '<p class="empty">No brushes match.</p>');
-  } else if (v.offset < matching.length) {
-    list.insertAdjacentHTML("beforeend", '<button id="more">Load more</button>');
-    document.getElementById("more").onclick = () => drawBrushes(true);
-  }
+  const { items, page, pages, start } = paginate(matching, v);
+  const hashFor = (n) => brushHash(v, { page: n });
+  renderBrushFilters(v);
+  el.pane.innerHTML = `<div class="pane-head">
+      <a class="back" href="#/">← Forum</a>
+      <h2>Community brushes</h2>
+      <span class="sub">uploaded by app users · downloads come from infinitestudio.art</span>
+    </div>
+    <div class="controls">
+      <select id="brush-sort" aria-label="Sort">${Object.keys(BRUSH_SORTS).map((s) =>
+        `<option value="${s}"${s === v.sort ? " selected" : ""}>${s}</option>`).join("")}</select>
+      <span class="sub">${rangeLabel(start, items.length, matching.length, " brushes")}</span>
+    </div>
+    ${filterChips(v)}
+    ${pager(page, pages, hashFor, "top")}
+    <div id="list">${items.length ? items.map((b) => brushCard(b, terms)).join("")
+      : '<p class="empty">No brushes match.</p>'}</div>
+    ${pager(page, pages, hashFor, "bottom")}`;
+  document.getElementById("brush-sort").addEventListener("change",
+    (e) => go(brushHash(v, { sort: e.target.value })));
+  // previews for the oldest brushes do not exist; capture=true catches img errors on the list
+  document.getElementById("list").addEventListener("error", (e) => {
+    if (e.target.tagName === "IMG") e.target.parentElement.classList.add("noimg");
+  }, true);
 }
 
 async function renderBrushes() {
@@ -594,7 +660,34 @@ async function renderBrushes() {
 
 // -------------------------------------------------------------------- wiring
 
+// the brush files live on infinitestudio.art, which some browsers show as text instead of saving
+const SKIP_DL_NOTICE = "skipDownloadNotice";
+
+function skipDownloadNotice() {
+  try { return localStorage.getItem(SKIP_DL_NOTICE) === "1"; } catch { return false; }
+}
+
+el.dlContinue.addEventListener("click", () => {
+  try {
+    if (el.dlSkip.checked) localStorage.setItem(SKIP_DL_NOTICE, "1");
+  } catch {}
+  el.dlDialog.close();
+});
+document.getElementById("feat-list").innerHTML = FEATURES.map(([, label, hint]) =>
+  `<dt>${esc(label)}</dt><dd>${esc(hint)}</dd>`).join("");
+
+el.dlCancel.addEventListener("click", () => el.dlDialog.close());
+
 el.pane.addEventListener("click", (e) => {
+  if (e.target.closest(".pager a")) window.scrollTo(0, 0);
+  const dl = e.target.closest(".brush-dl");
+  if (dl && !skipDownloadNotice()) {
+    e.preventDefault();
+    el.dlContinue.href = dl.href;
+    el.dlSkip.checked = false;
+    el.dlDialog.showModal();
+    return;
+  }
   if (e.target.closest("[data-back]")) {
     e.preventDefault();
     if (history.length > 1) history.back();
@@ -615,6 +708,11 @@ el.form.addEventListener("submit", (e) => {
   else go("#/");
 });
 
+// changing the scope re-runs an open search
+el.scope.addEventListener("change", () => {
+  if (state.view.name === "search") el.form.requestSubmit();
+});
+
 el.brushForm.addEventListener("submit", (e) => {
   e.preventDefault();
   go(brushHash(state.view, { q: el.brushInput.value.trim() }));
@@ -626,6 +724,46 @@ el.brushInput.addEventListener("input", () => {
     go(brushHash(state.view, { q: "" }));
   }
 });
+
+function setNavOpen(open) {
+  document.body.classList.toggle("nav-open", open);
+  el.navToggle.setAttribute("aria-expanded", open);
+}
+
+el.navToggle.addEventListener("click", () => setNavOpen(!document.body.classList.contains("nav-open")));
+el.scrim.addEventListener("click", () => setNavOpen(false));
+el.sidebar.addEventListener("click", (e) => { if (e.target.closest("a")) setNavOpen(false); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") setNavOpen(false); });
+
+// ------------------------------------------------------------------- theme
+
+// no stored choice means the page follows the system setting
+const THEMES = ["system", "light", "dark"];
+
+function currentTheme() {
+  const t = document.documentElement.dataset.theme;
+  return THEMES.includes(t) ? t : "system";
+}
+
+function showTheme(theme) {
+  const root = document.documentElement;
+  if (theme === "system") delete root.dataset.theme;
+  else root.dataset.theme = theme;
+  const label = `Theme: ${theme}. Click to change.`;
+  el.themeToggle.title = label;
+  el.themeToggle.setAttribute("aria-label", label);
+}
+
+el.themeToggle.addEventListener("click", () => {
+  const next = THEMES[(THEMES.indexOf(currentTheme()) + 1) % THEMES.length];
+  showTheme(next);
+  try {
+    if (next === "system") localStorage.removeItem("theme");
+    else localStorage.setItem("theme", next);
+  } catch {}
+});
+
+showTheme(currentTheme());
 
 window.addEventListener("hashchange", render);
 
