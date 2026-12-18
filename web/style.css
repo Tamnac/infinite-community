@@ -35,7 +35,14 @@ header {
 
 .brand { font-weight: 700; color: var(--text); text-decoration: none; white-space: nowrap; }
 
-#search-form { display: flex; flex: 1; gap: 8px; max-width: 620px; }
+#search-form, #brush-form { display: flex; flex: 1; gap: 8px; max-width: 620px; min-width: 0; }
+#brush-form { display: none; }
+
+/* brush mode: the brush search takes over the top bar and the forum sidebar goes away */
+body.brushes main { grid-template-columns: minmax(0, 1fr); }
+body.brushes #sidebar { display: none; }
+body.brushes #search-form { display: none; }
+body.brushes #brush-form { display: flex; }
 
 input[type=search], button, #search-scope {
   font: inherit;
@@ -147,11 +154,74 @@ aside h3 {
 
 mark, .hl { background: rgba(255, 209, 102, .18); color: var(--mark); border-radius: 3px; padding: 0 2px; }
 
+.pane-head .back { color: var(--accent); text-decoration: none; font-size: 13px; white-space: nowrap; }
+.pane-head .back:hover { text-decoration: underline; }
+
+.brush {
+  display: flex;
+  gap: 12px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+}
+
+/* the download button is the main tap target on mobile, so it spans the card height */
+.brush-dl {
+  flex: 0 0 124px;
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  border-radius: 8px;
+  background: var(--accent);
+  color: #0e141d;
+  font-weight: 600;
+  text-decoration: none;
+  text-align: center;
+}
+.brush-dl:hover { background: #8bbcff; }
+.brush-dl:active { background: #4f8fe0; }
+.brush-dl:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+.brush-dl .dl-ext { font-size: 12px; font-weight: 500; opacity: .75; }
+
+/* previews are dark strokes on transparency, so they sit on a light tile */
+.brush-thumb {
+  flex: 0 0 256px;
+  height: 64px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 7px;
+  overflow: hidden;
+  background: #f2f0ea;
+}
+
+.brush-thumb img { width: 100%; height: 100%; object-fit: contain; }
+.brush-thumb.noimg { background: var(--panel-2); color: var(--muted); font-size: 12px; }
+.brush-thumb.noimg img { display: none; }
+.brush-thumb.noimg::after { content: "no preview"; }
+
+.brush-body { min-width: 0; flex: 1; }
+.brush h4 { margin: 0 0 4px; font-size: 15.5px; }
+.brush-num { margin-top: 3px; font-variant-numeric: tabular-nums; }
+
 #more { margin: 10px 0 40px; }
 .empty, .error { color: var(--muted); padding: 20px 0; }
 .error { color: #ff9c9c; }
 
 @media (max-width: 800px) {
+  header { flex-wrap: wrap; gap: 8px; padding: 10px 16px; }
+  .brand { flex: 1 0 100%; }
+  .meta { display: none; }
+  #search-form { flex: 1 0 100%; max-width: none; min-width: 0; }
+  .brush { flex-wrap: wrap; }
+  .brush-thumb { flex-basis: 130px; }
+  .brush-dl { flex: 1 0 100%; flex-direction: row; gap: 6px; min-height: 48px; font-size: 16px; }
+  body.brushes .brand { display: none; }
   main { grid-template-columns: 1fr; }
   aside { position: static; max-height: none; border-right: 0; border-bottom: 1px solid var(--line); }
   #pane { padding: 16px; }

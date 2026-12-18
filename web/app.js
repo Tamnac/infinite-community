@@ -8,8 +8,12 @@ const state = {
   byId: new Map(),
   discussions: new Map(),
   searchText: null,
+  brushes: null,
+  facets: null,
+  authorNames: new Map(),
   view: null,
   seq: 0,
+  metaLine: "",
 };
 
 const el = {
@@ -19,6 +23,8 @@ const el = {
   form: document.getElementById("search-form"),
   input: document.getElementById("search-input"),
   scope: document.getElementById("search-scope"),
+  brushForm: document.getElementById("brush-form"),
+  brushInput: document.getElementById("brush-input"),
 };
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
@@ -151,6 +157,11 @@ function parseHash() {
   const num = (v) => (Number.isFinite(Number(v)) && v !== null && v !== "" ? Number(v) : null);
   const base = { name: "browse", discussion: null, sort: "recent", q: "", scope: "all", offset: 0, id: null };
   if (parts[0] === "post" && num(parts[1]) !== null) return { ...base, name: "post", id: num(parts[1]) };
+  if (parts[0] === "brushes") {
+    return { ...base, name: "brushes", q: params.get("q") || "", by: params.get("by") || "",
+             feat: params.get("feat") || "", year: params.get("year") || "",
+             sort: params.get("sort") || "newest" };
+  }
   if (parts[0] === "search") {
     return { ...base, name: "search", q: params.get("q") || "", discussion: num(params.get("d")),
              scope: params.get("in") === "title" ? "title" : "all" };
@@ -167,11 +178,18 @@ function go(hash) {
 
 function render() {
   state.view = parseHash();
+  const brushes = state.view.name === "brushes";
+  document.body.classList.toggle("brushes", brushes);
   el.input.value = state.view.name === "search" ? state.view.q : "";
   el.scope.value = state.view.scope;
+  el.brushInput.value = brushes ? state.view.q : "";
+  el.meta.textContent = brushes
+    ? `${(state.meta.brushes || 0).toLocaleString()} brushes`
+    : state.metaLine;
   renderSidebar();
   if (state.view.name === "search") return renderSearch();
   if (state.view.name === "post") return renderPost();
+  if (state.view.name === "brushes") return renderBrushes();
   return renderList();
 }
 
@@ -185,6 +203,10 @@ function renderSidebar() {
   }
   let html = `<a class="nav-item${state.view.name === "browse" && !state.view.discussion ? " active" : ""}" href="#/">
       <span>All discussions</span><span class="count">${state.meta.posts.toLocaleString()}</span></a>`;
+  if (state.meta.brushes) {
+    html += `<a class="nav-item${state.view.name === "brushes" ? " active" : ""}" href="#/brushes">
+      <span>Community brushes</span><span class="count">${state.meta.brushes.toLocaleString()}</span></a>`;
+  }
   for (const [name, list] of communities) {
     html += `<h3>${esc(name)}</h3>`;
     for (const d of list) {
@@ -394,6 +416,182 @@ function searchReply({ post: p, snippet }) {
   </div>`;
 }
 
+// ------------------------------------------------------------------- brushes
+
+const BRUSH_SORTS = {
+  newest: (a, b) => b.id - a.id,
+  oldest: (a, b) => a.id - b.id,
+  name: (a, b) => a._lower.localeCompare(b._lower) || b.id - a.id,
+  biggest: (a, b) => b.bytes - a.bytes || b.id - a.id,
+};
+
+const headLabel = (v) =>
+  v === "custom" ? "custom image" : v === "none" ? "default" : v.replace(/^head_/, "").replace(/_/g, " ");
+
+const texLabel = (v) =>
+  v === "custom" ? "custom image" : v === "none" ? "none" : v.replace(/^texture_/, "texture ").replace(/_/g, " ");
+
+// Flags computed by export.py from each brush's own settings; these replace the
+// head and texture selects, which were 73% and 61% empty buckets.
+const FEATURES = [
+  ["scatter", "Scatter"],
+  ["color", "Color variation"],
+  ["speed", "Speed-sensitive"],
+  ["bleed", "Watercolor bleed"],
+  ["pixel", "Pixel grid"],
+  ["texture", "Texture image"],
+];
+
+const featLabel = (v) => (FEATURES.find(([key]) => key === v) || [v, v])[1];
+
+const sizeLabel = (n) =>
+  !n ? "?" : n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1e3))} KB`;
+
+// .prbr downloads link to infinitestudio.art; previews are stored with the archive
+const brushFile = (b) => `${state.meta.site}/users/${b.loc}`;
+const brushPreview = (b) => `data/preview/${b.id}.avif`;
+
+function indexBrushes(list) {
+  const authors = new Map(), years = new Map(), feats = new Map();
+  const bump = (map, key) => map.set(key, (map.get(key) || 0) + 1);
+  for (const b of list) {
+    b._lower = b.name.toLowerCase();
+    b._uid = b.loc.split("/")[7];
+    b._year = (b.at || "").slice(0, 4) || "undated";
+    if (b.by) state.authorNames.set(b._uid, b.by);
+    bump(authors, b._uid);
+    bump(years, b._year);
+    for (const f of b.feats || []) bump(feats, f);
+  }
+  const byCount = (map) => [...map].sort((a, b) => b[1] - a[1] || String(a[0]).localeCompare(String(b[0])));
+  state.facets = {
+    authors: byCount(authors),
+    years: [...years].sort((a, b) =>
+      (a[0] === "undated") - (b[0] === "undated") || String(a[0]).localeCompare(String(b[0]))),
+    feats,
+  };
+  state.brushes = list;
+}
+
+function brushHash(view, patch) {
+  const merged = { q: view.q, by: view.by, feat: view.feat, year: view.year,
+                   sort: view.sort, ...patch };
+  const params = new URLSearchParams();
+  for (const key of ["q", "by", "feat", "year"]) if (merged[key]) params.set(key, merged[key]);
+  if (merged.sort && merged.sort !== "newest") params.set("sort", merged.sort);
+  const query = params.toString();
+  return `#/brushes${query ? `?${query}` : ""}`;
+}
+
+function matchesBrush(b, v, terms) {
+  if (v.by && b._uid !== v.by) return false;
+  if (v.feat && !(b.feats || []).includes(v.feat)) return false;
+  if (v.year && b._year !== v.year) return false;
+  return !terms.length || !!matchTerms(b._lower, terms);
+}
+
+function selectOptions(anyLabel, values, current, label) {
+  return `<option value="">${esc(anyLabel)}</option>` + values.map(([key, count]) =>
+    `<option value="${esc(key)}"${String(key) === String(current) ? " selected" : ""}>${
+      esc(label(key))} (${count.toLocaleString()})</option>`).join("");
+}
+
+function brushCard(b, terms) {
+  const name = terms.length ? highlight(b.name, terms) : esc(b.name);
+  const pills = [];
+  if (b.head && b.head !== "none") pills.push(`<span class="pill">head: ${esc(headLabel(b.head))}</span>`);
+  if (b.texture && b.texture !== "none") pills.push(`<span class="pill">texture: ${esc(texLabel(b.texture))}</span>`);
+  for (const f of b.feats || []) pills.push(`<span class="pill">${esc(featLabel(f).toLowerCase())}</span>`);
+  const s = b.settings || {};
+  const numbers = [["spacing", s.spacing], ["paint", s.paint], ["max", s.size_max],
+                   ["flow", s.flow], ["smudge", s.smudge], ["strength", s.strength]]
+    .filter(([, value]) => typeof value === "number")
+    .map(([label, value]) => `${label} ${value}`).join(" · ");
+  return `<div class="brush">
+    <div class="brush-thumb${b.pv ? "" : " noimg"}">${
+      b.pv ? `<img loading="lazy" alt="" src="${brushPreview(b)}">` : ""}</div>
+    <div class="brush-body">
+      <h4>${name}</h4>
+      <div class="byline">
+        <span>${esc(b.by || "unknown")}</span><span>·</span><span>${esc(b.at || "undated")}</span>
+        <span class="pill">${sizeLabel(b.bytes)}</span>
+        ${pills.join("")}
+      </div>
+      ${numbers ? `<div class="byline brush-num">${esc(numbers)}</div>` : ""}
+    </div>
+    <a class="brush-dl" href="${esc(brushFile(b))}" title="Download from infinitestudio.art">
+      <span>Download</span><span class="dl-ext">.prbr</span></a>
+  </div>`;
+}
+
+function drawBrushes(append = false) {
+  const v = state.view;
+  if (append) {
+    document.getElementById("more")?.remove();
+  } else {
+    state.seq++;
+    const featureOptions = FEATURES
+      .map(([key]) => [key, state.facets.feats.get(key) || 0])
+      .filter(([, count]) => count > 0);
+    el.pane.innerHTML = `<div class="pane-head">
+        <a class="back" href="#/">← Forum</a>
+        <h2>Community brushes</h2>
+        <span class="sub">uploaded by app users · previews are stored as AVIF, .prbr downloads come from infinitestudio.art</span>
+      </div>
+      <div class="controls brush-filters">
+        <select id="brush-by">${selectOptions("Any uploader", state.facets.authors, v.by, (k) => state.authorNames.get(k) || k)}</select>
+        <select id="brush-feat">${selectOptions("Any feature", featureOptions, v.feat, featLabel)}</select>
+        <select id="brush-year">${selectOptions("Any date", state.facets.years, v.year, (k) => k)}</select>
+        <select id="brush-sort">${Object.keys(BRUSH_SORTS).map((s) =>
+          `<option value="${s}"${s === v.sort ? " selected" : ""}>${s}</option>`).join("")}</select>
+        <span id="count" class="sub"></span>
+      </div>
+      <div id="list"></div>`;
+    for (const [id, key] of [["brush-by", "by"], ["brush-feat", "feat"], ["brush-year", "year"],
+                             ["brush-sort", "sort"]]) {
+      document.getElementById(id).addEventListener("change",
+        (e) => go(brushHash(v, { [key]: e.target.value })));
+    }
+    // previews for the oldest brushes do not exist; capture=true catches img errors on the list
+    document.getElementById("list").addEventListener("error", (e) => {
+      if (e.target.tagName === "IMG") e.target.parentElement.classList.add("noimg");
+    }, true);
+  }
+
+  const list = document.getElementById("list");
+  const terms = parseTerms(v.q);
+  const matching = state.brushes
+    .filter((b) => matchesBrush(b, v, terms))
+    .sort(BRUSH_SORTS[v.sort] || BRUSH_SORTS.newest);
+  const page = matching.slice(v.offset, v.offset + PAGE_SIZE);
+  list.insertAdjacentHTML("beforeend", page.map((b) => brushCard(b, terms)).join(""));
+  v.offset += page.length;
+
+  document.getElementById("count").textContent =
+    `${v.offset.toLocaleString()} of ${matching.length.toLocaleString()} brushes`;
+  if (!matching.length) {
+    list.insertAdjacentHTML("beforeend", '<p class="empty">No brushes match.</p>');
+  } else if (v.offset < matching.length) {
+    list.insertAdjacentHTML("beforeend", '<button id="more">Load more</button>');
+    document.getElementById("more").onclick = () => drawBrushes(true);
+  }
+}
+
+async function renderBrushes() {
+  const seq = ++state.seq;
+  if (!state.brushes) {
+    el.pane.innerHTML = '<div class="empty">Loading…</div>';
+    try {
+      indexBrushes(await loadJson("data/brushes.json"));
+    } catch (err) {
+      if (seq === state.seq) el.pane.innerHTML = `<div class="error">${esc(err.message)}</div>`;
+      return;
+    }
+    if (seq !== state.seq) return;
+  }
+  drawBrushes();
+}
+
 // -------------------------------------------------------------------- wiring
 
 el.pane.addEventListener("click", (e) => {
@@ -417,6 +615,18 @@ el.form.addEventListener("submit", (e) => {
   else go("#/");
 });
 
+el.brushForm.addEventListener("submit", (e) => {
+  e.preventDefault();
+  go(brushHash(state.view, { q: el.brushInput.value.trim() }));
+});
+
+// the search field's clear button empties the box without submitting
+el.brushInput.addEventListener("input", () => {
+  if (state.view.name === "brushes" && !el.brushInput.value && state.view.q) {
+    go(brushHash(state.view, { q: "" }));
+  }
+});
+
 window.addEventListener("hashchange", render);
 
 (async function start() {
@@ -429,7 +639,7 @@ window.addEventListener("hashchange", render);
     return;
   }
   const scraped = state.meta.scraped_at ? state.meta.scraped_at.slice(0, 10) : "?";
-  el.meta.textContent = `${state.meta.posts.toLocaleString()} posts · ${state.meta.replies.toLocaleString()} replies · crawled ${scraped}`;
+  state.metaLine = `${state.meta.posts.toLocaleString()} posts · ${state.meta.replies.toLocaleString()} replies · crawled ${scraped}`;
   render();
 })();
 

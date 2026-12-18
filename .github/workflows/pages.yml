@@ -37,6 +37,12 @@ jobs:
       - name: Scrape
         run: python scrape.py --db community.db --workers 4 --delay 0.05 --no-index
 
+      - name: Install avifenc
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libavif-bin
+
+      - name: Scrape brushes
+        run: python brushes.py --db community.db --workers 4 --delay 0.05
+
       - name: Save database
         uses: actions/cache/save@v4
         with:

@@ -9,6 +9,8 @@ Writes:
     posts.json        one compact row per post, used for browsing and title search
     search.json       post and reply plain text, loaded on the first body search
     post/<id>.json    one post with its sanitized body and replies
+    brushes.json      one row per community brush (brushes.py)
+    preview/<id>.avif the 512x128 brush previews, encoded from the .prbr at scrape time
 
 Scraped post bodies are user generated HTML, so they are sanitized with an
 element allowlist before they are written.
@@ -20,6 +22,7 @@ import argparse
 import contextlib
 import html as html_mod
 import json
+import math
 import re
 import shutil
 import sqlite3
@@ -130,7 +133,15 @@ POST_COLUMNS = ("id", "discussion_id", "subject", "author_name", "time_ago", "po
 
 
 def write_json(path: Path, payload: object) -> None:
-    path.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    # allow_nan=False: a few brushes store Infinity/NaN in their properties
+    path.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False),
+                    encoding="utf-8")
+
+
+def has_table(conn: sqlite3.Connection, name: str) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (name,)
+    ).fetchone() is not None
 
 
 def export_meta(conn: sqlite3.Connection, out: Path) -> None:
@@ -146,6 +157,9 @@ def export_meta(conn: sqlite3.Connection, out: Path) -> None:
                   (SELECT COUNT(*) FROM replies) AS replies,
                   (SELECT MAX(scraped_at) FROM posts) AS scraped_at"""
     ).fetchone())
+    counts["brushes"] = conn.execute(
+        "SELECT COUNT(*) FROM brushes WHERE status = 'ok'"
+    ).fetchone()[0] if has_table(conn, "brushes") else 0
     write_json(out / "meta.json", {"site": SITE, "discussions": discussions, **counts})
 
 
@@ -166,6 +180,109 @@ def export_search_text(conn: sqlite3.Connection, out: Path) -> None:
     replies = [[r["id"], r["post_id"], r["content_text"] or ""] for r in conn.execute(
         "SELECT id, post_id, content_text FROM replies WHERE content_text != '' ORDER BY id DESC")]
     write_json(out / "search.json", {"posts": posts, "replies": replies})
+
+
+def source_name(src: dict, custom_key: str, name_key: str) -> str:
+    """Which head or texture bitmap a brush uses: a built-in name, 'custom', or 'none'."""
+    if src.get(custom_key):
+        return "custom"
+    value = src.get(name_key)
+    return value if isinstance(value, str) and value and value != "-1" else "none"
+
+
+def rounded(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    return round(value, 3)
+
+
+def brush_settings(props: dict) -> dict:
+    head = props.get("head-properties") or {}
+    blend = props.get("blend-properties") or {}
+    stroke = props.get("stroke-properties") or {}
+    return {
+        "spacing": rounded(head.get("spacing")),
+        "paint": rounded(stroke.get("paint-size")),
+        "size_max": rounded(stroke.get("size-maximum")),
+        "flow": rounded(blend.get("flow")),
+        "smudge": rounded(blend.get("smudge")),
+        "strength": rounded(blend.get("strength")),
+    }
+
+
+def brush_features(props: dict) -> list[str]:
+    """Filter flags read from the brush's own settings; listed in display order."""
+    def block(name: str) -> dict:
+        value = props.get(name)
+        return value if isinstance(value, dict) else {}
+
+    def number(value: object) -> float:
+        return value if isinstance(value, (int, float)) and not isinstance(value, bool) else 0
+
+    jitter, dynamics = block("jitter-properties"), block("dynamics-properties")
+    src = block("source-properties")
+    color = max(number(jitter.get(k)) for k in (
+        "color-hue", "color-saturation", "color-brightness", "hue", "saturation", "brightness"))
+    texture = src.get("stroke texture")
+    flags = []
+    if number(jitter.get("scatter")) > 0.05:
+        flags.append("scatter")
+    if color > 0.05:
+        flags.append("color")
+    if any(v is True for k, v in dynamics.items() if k.startswith("velocity - effects")):
+        flags.append("speed")
+    if "bleed-properties" in props:
+        flags.append("bleed")
+    if "pixel-properties" in props:
+        flags.append("pixel")
+    if src.get("custom-stroke texture") or (isinstance(texture, str) and texture.startswith("texture_")):
+        flags.append("texture")
+    return flags
+
+
+def export_brushes(conn: sqlite3.Connection, out: Path) -> int:
+    """One compact row per downloadable brush and its stored AVIF preview."""
+    if not has_table(conn, "brushes"):
+        return 0
+    # Uploaders are forum users: posts.author_id matches the id built from the brush path.
+    authors: dict[str, str] = {}
+    for r in conn.execute(
+        """SELECT author_id, author_name, COUNT(*) AS n FROM posts
+           WHERE author_id IS NOT NULL AND COALESCE(author_name, '') != ''
+           GROUP BY author_id, author_name ORDER BY n"""
+    ):
+        authors.setdefault(r["author_id"], r["author_name"])
+    preview_dir = out / "preview"
+    preview_dir.mkdir(parents=True)
+    rows = []
+    for r in conn.execute(
+        """SELECT id, name, loc, author_id, uploaded_at, bytes, props, preview
+           FROM brushes WHERE status = 'ok' ORDER BY id DESC"""
+    ):
+        props = json.loads(r["props"] or "{}")
+        src = props.get("source-properties") or {}
+        has_preview = r["preview"] is not None
+        if has_preview:
+            (preview_dir / f"{r['id']}.avif").write_bytes(r["preview"])
+        rows.append({
+            "id": r["id"],
+            "name": r["name"],
+            "loc": r["loc"],
+            "pv": 1 if has_preview else 0,
+            "at": (r["uploaded_at"] or "")[:10],
+            # 649 old files have no timestamp in their name; their author id is the numeric half
+            "by": authors.get(r["author_id"]) or (r["author_id"] or "").rpartition(".")[2],
+            "bytes": r["bytes"] or 0,
+            "parent": props.get("parent"),
+            "head": source_name(src, "custom-head", "head"),
+            "texture": source_name(src, "custom-stroke texture", "stroke texture"),
+            "feats": brush_features(props),
+            "settings": brush_settings(props),
+        })
+    write_json(out / "brushes.json", rows)
+    return len(rows)
 
 
 def render_body(row: dict) -> dict:
@@ -215,7 +332,8 @@ def main() -> int:
         export_post_index(conn, args.out)
         export_search_text(conn, args.out)
         n = export_posts(conn, args.out)
-    print(f"exported {n} posts to {args.out}")
+        n_brushes = export_brushes(conn, args.out)
+    print(f"exported {n} posts and {n_brushes} brushes to {args.out}")
     return 0
 
 
