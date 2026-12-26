@@ -3,3 +3,4 @@ web/data/
 __pycache__/
 *.log
 AGENTS.md
+ip-brushes/
