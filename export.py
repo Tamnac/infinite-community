@@ -222,17 +222,32 @@ def brush_features(props: dict) -> list[str]:
         return value if isinstance(value, (int, float)) and not isinstance(value, bool) else 0
 
     jitter, dynamics = block("jitter-properties"), block("dynamics-properties")
+    head = block("head-properties")
     src = block("source-properties")
     color = max(number(jitter.get(k)) for k in (
         "color-hue", "color-saturation", "color-brightness", "hue", "saturation", "brightness"))
     texture = src.get("stroke texture")
+
+    def affects(input_name: str, *targets: str) -> bool:
+        return any(dynamics.get(f"{input_name} - effects {t}") is True for t in targets)
+
+    # most brushes have tilt-to-size on with this mild default curve, so it doesn't count
+    tilt_curve = dynamics.get("tilt profile - size")
+    custom_tilt_size = affects("tilt", "size") and tilt_curve != [0, 1, 0.5, 1, 1, 0.75]
+
     flags = []
+    if affects("pressure", "size", "flow"):
+        flags.append("pressure")
+    if custom_tilt_size or affects("tilt", "flow", "scatter"):
+        flags.append("tilt")
+    if any(v is True for k, v in dynamics.items() if k.startswith("velocity - effects")):
+        flags.append("speed")
+    if number(head.get("spacing")) >= 0.5:
+        flags.append("stamp")
     if number(jitter.get("scatter")) > 0.05:
         flags.append("scatter")
     if color > 0.05:
         flags.append("color")
-    if any(v is True for k, v in dynamics.items() if k.startswith("velocity - effects")):
-        flags.append("speed")
     if "bleed-properties" in props:
         flags.append("bleed")
     if "pixel-properties" in props:

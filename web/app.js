@@ -170,8 +170,9 @@ function parseHash() {
   if (parts[0] === "brushes") {
     const date = (key) => (/^\d{4}-\d{2}-\d{2}$/.test(params.get(key)) ? params.get(key) : "");
     const year = /^\d{4}$/.test(params.get("year")) ? params.get("year") : "";
+    const requested = (params.get("feat") || "").split(",");
     return { ...base, name: "brushes", q: params.get("q") || "", by: params.get("by") || "",
-             feat: params.get("feat") || "", from: date("from") || (year && `${year}-01-01`),
+             feats: FEATURES.map(([key]) => key).filter((key) => requested.includes(key)), from: date("from") || (year && `${year}-01-01`),
              to: date("to") || (year && `${year}-12-31`), sort: params.get("sort") || "newest" };
   }
   if (parts[0] === "search") {
@@ -189,9 +190,11 @@ function go(hash) {
 }
 
 function render() {
+  const previous = state.view?.name;
   state.view = parseHash();
-  setNavOpen(false);
   const brushes = state.view.name === "brushes";
+  // keep the drawer open while picking several brush filters
+  if (!(brushes && previous === "brushes")) setNavOpen(false);
   document.body.classList.toggle("brushes", brushes);
   el.input.value = state.view.name === "search" ? state.view.q : "";
   el.scope.value = state.view.scope;
@@ -210,7 +213,8 @@ function render() {
 
 function renderSidebar() {
   if (state.view.name === "brushes") {
-    el.sidebar.innerHTML = "";
+    // once loaded, drawBrushes replaces the filters itself and needs the focused one still there
+    if (!state.brushes) el.sidebar.innerHTML = "";
     return;
   }
   const communities = new Map();
@@ -461,16 +465,18 @@ const texLabel = (v) =>
 // Flags computed by export.py from each brush's own settings; these replace the
 // head and texture selects, which were 73% and 61% empty buckets.
 const FEATURES = [
+  ["pressure", "Pressure-sensitive", "Pen pressure changes the size or flow."],
+  ["tilt", "Tilt-sensitive", "Pen tilt changes the flow, scatter or size. The common default size curve is not counted."],
+  ["speed", "Speed-sensitive", "A speed-based (velocity) effect is switched on, so the stroke changes with drawing speed."],
+  ["stamp", "Stamp / pattern", "Widely spaced stamps (spacing 0.5 or more)."],
   ["scatter", "Scatter", "Strokes are scattered around the path (scatter jitter above 0.05)."],
   ["color", "Color variation", "Hue, saturation or brightness vary along the stroke (jitter above 0.05)."],
-  ["speed", "Speed-sensitive", "A speed-based (velocity) effect is switched on, so the stroke changes with drawing speed."],
   ["bleed", "Bleed", "Has bleed settings."],
   ["pixel", "Pixel grid", "Has pixel-grid settings."],
   ["texture", "Texture", "Uses a stroke texture, either a custom image or one of the built-in textures."],
 ];
 
 const featLabel = (v) => (FEATURES.find(([key]) => key === v) || [v, v])[1];
-const featHint = (v) => (FEATURES.find(([key]) => key === v) || [])[2] || "";
 
 // .prbr downloads link to infinitestudio.art; previews are stored with the archive
 const brushFile = (b) => `${state.meta.site}/users/${b.loc}`;
@@ -500,10 +506,11 @@ function indexBrushes(list) {
 }
 
 function brushHash(view, patch) {
-  const merged = { q: view.q, by: view.by, feat: view.feat, from: view.from, to: view.to,
+  const merged = { q: view.q, by: view.by, feats: view.feats, from: view.from, to: view.to,
                    sort: view.sort, page: 1, ...patch };
   const params = new URLSearchParams();
-  for (const key of ["q", "by", "feat", "from", "to"]) if (merged[key]) params.set(key, merged[key]);
+  for (const key of ["q", "by", "from", "to"]) if (merged[key]) params.set(key, merged[key]);
+  if (merged.feats?.length) params.set("feat", merged.feats.join(","));
   if (merged.sort && merged.sort !== "newest") params.set("sort", merged.sort);
   if (merged.page > 1) params.set("page", merged.page);
   const query = params.toString();
@@ -512,7 +519,7 @@ function brushHash(view, patch) {
 
 function matchesBrush(b, v, terms) {
   if (v.by && b._uid !== v.by) return false;
-  if (v.feat && !(b.feats || []).includes(v.feat)) return false;
+  if (!v.feats.every((f) => (b.feats || []).includes(f))) return false;
   if ((v.from || v.to) && (!b.at || b.at < v.from || (v.to && b.at > v.to))) return false;
   return !terms.length || !!matchTerms(b._lower, terms);
 }
@@ -560,15 +567,19 @@ function activeFilters(v) {
   const range = [v.from && `from ${v.from}`, v.to && `to ${v.to}`].filter(Boolean).join(" ");
   return [
     v.by && [{ by: "" }, state.authorNames.get(v.by) || v.by],
-    v.feat && [{ feat: "" }, featLabel(v.feat)],
+    ...v.feats.map((f) => [{ feats: v.feats.filter((other) => other !== f) }, featLabel(f)]),
     range && [{ from: "", to: "" }, range],
   ].filter(Boolean);
 }
 
 function renderBrushFilters(v) {
-  const featureOptions = FEATURES
-    .map(([key]) => [key, state.facets.feats.get(key) || 0])
-    .filter(([, count]) => count > 0);
+  const featureChecks = FEATURES
+    .filter(([key]) => state.facets.feats.has(key))
+    .map(([key, label]) => `<label class="check">
+      <input type="checkbox" id="brush-feat-${key}" value="${key}"${v.feats.includes(key) ? " checked" : ""}>
+      ${esc(label)} (${state.facets.feats.get(key).toLocaleString()})</label>`)
+    .join("");
+  const focused = document.activeElement?.id;
   const active = activeFilters(v);
   const range = `min="${state.facets.first}" max="${state.facets.last}"`;
   el.sidebar.innerHTML = `<h3>Filters</h3>
@@ -579,11 +590,10 @@ function renderBrushFilters(v) {
       </div>
       <div class="field">
         <div class="field-head">
-          <label for="brush-feat">Feature</label>
+          <span id="brush-feats-label">Features</span>
           <button type="button" class="info" id="feat-info" aria-label="About brush features">i</button>
         </div>
-        <select id="brush-feat">${selectOptions("Any feature", featureOptions, v.feat, featLabel)}</select>
-        ${v.feat ? `<p class="hint">${esc(featHint(v.feat))}</p>` : ""}
+        <div id="brush-feats" class="checks" role="group" aria-labelledby="brush-feats-label">${featureChecks}</div>
       </div>
       <div class="field">
         <label for="brush-from">Uploaded</label>
@@ -592,13 +602,17 @@ function renderBrushFilters(v) {
           <input type="date" id="brush-to" aria-label="Uploaded to" ${range} value="${v.to}"${v.from ? ` min="${v.from}"` : ""}>
         </div>
       </div>
-      ${active.length ? `<a href="${brushHash(v, { by: "", feat: "", from: "", to: "" })}">Clear filters</a>` : ""}
+      ${active.length ? `<a href="${brushHash(v, { by: "", feats: [], from: "", to: "" })}">Clear filters</a>` : ""}
     </div>`;
-  for (const [id, key] of [["brush-by", "by"], ["brush-feat", "feat"],
-                           ["brush-from", "from"], ["brush-to", "to"]]) {
+  for (const [id, key] of [["brush-by", "by"], ["brush-from", "from"], ["brush-to", "to"]]) {
     document.getElementById(id).addEventListener("change",
       (e) => go(brushHash(v, { [key]: e.target.value })));
   }
+  document.getElementById("brush-feats").addEventListener("change", (e) => {
+    const feats = [...e.currentTarget.querySelectorAll(":checked")].map((box) => box.value);
+    go(brushHash(v, { feats }));
+  });
+  if (focused) document.getElementById(focused)?.focus();
   document.getElementById("feat-info").addEventListener("click", () => el.featDialog.showModal());
   el.navBadge.textContent = active.length;
   el.navBadge.hidden = !active.length;

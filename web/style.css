@@ -116,9 +116,9 @@ aside {
 .side-scope, .field label { display: block; color: var(--muted); font-size: 12px; }
 .side-scope { margin: 0 8px 4px; }
 .side-scope select, .field select { display: block; width: 100%; margin-top: 4px; font-size: 14px; }
-.field-head { display: flex; align-items: center; justify-content: space-between; }
-.field-head + select { margin-top: 4px; }
-.hint { margin: 6px 0 0; color: var(--muted); font-size: 12.5px; }
+.field-head { display: flex; align-items: center; justify-content: space-between; color: var(--muted); font-size: 12px; }
+.checks { display: grid; gap: 6px; margin-top: 6px; }
+.field .checks .check { display: flex; margin: 0; color: var(--text); font-size: 14px; }
 .date-range { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 4px; }
 .date-range input {
   min-width: 0;
